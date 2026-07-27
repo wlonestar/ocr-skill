@@ -9,6 +9,7 @@ import time
 import requests
 
 from pathlib import Path
+from typing import Any
 
 API_KEY = os.environ["BAIDU_API_KEY"]
 SECRET_KEY = os.environ["BAIDU_SECRET_KEY"]
@@ -34,7 +35,9 @@ def _post_json(url, data, timeout):
     payload = response.json()
     if payload.get("error_code", 0) != 0:
         raise RuntimeError(
-            f"OCR API error {payload['error_code']}: {payload.get('error_msg', '')}"
+            "OCR API error",
+            payload['error_code'],
+            payload.get('error_msg', '')
         )
     return payload
 
@@ -60,7 +63,13 @@ def query_task(url, task_id):
 def unlimited_ocr(file_path: Path | str, verbose: bool = False):
     access_token = get_access_token()
     url = f"{base_url}/task?access_token={access_token}"
-    create_response = create_task(url, file_path)
+
+    try:
+        create_response = create_task(url, file_path)
+    except RuntimeError as e:
+        print(json.dumps({"error": True, "message": f"OCR failed: {e.args[2]}"}, ensure_ascii=False))
+        sys.exit(1)
+
     if verbose:
         print(json.dumps(create_response, ensure_ascii=False), file=sys.stderr)
 
@@ -68,20 +77,32 @@ def unlimited_ocr(file_path: Path | str, verbose: bool = False):
 
     query_url = f"{base_url}/task/query?access_token={access_token}"
     while True:
-        query_response = query_task(query_url, task_id)
-        result = query_response.get("result", {})
-        status = result.get("status")
-        if verbose:
-            print(json.dumps(query_response, ensure_ascii=False), file=sys.stderr)
+        query_response: Any = None
+        try:
+            query_response = query_task(query_url, task_id)
+        
+            result = query_response.get("result", {})
+            status = result.get("status")
+            if verbose:
+                print(json.dumps(query_response, ensure_ascii=False), file=sys.stderr)
 
-        if status == "success":
-            result_data = result.get("result_data", {})
-            raw_text = result_data.get("raw_text", "")
-            print(raw_text)
-            return
-        elif status == "failed":
-            error_msg = result.get("error_msg", "Unknown error")
-            print(f"OCR failed: {error_msg}", file=sys.stderr)
+            if result == "null":
+                error_msg = query_response.get("error_msg", "")
+                print(json.dumps({"error": True, "message": f"OCR failed: {error_msg}"}, ensure_ascii=False))
+                sys.exit(1)
+
+            if status == "success":
+                parse_result_url = result.get("parse_result_url", "")
+                markdown_url = result.get("markdown_url", "")
+
+                unified = {
+                    "parse_result_url": parse_result_url,
+                    "markdown_url": markdown_url,
+                }
+                print(json.dumps(unified, ensure_ascii=False))
+                return
+        except RuntimeError as e:
+            print(json.dumps({"error": True, "message": f"OCR failed: {e.args[2]}"}, ensure_ascii=False))
             sys.exit(1)
 
         time.sleep(2)
@@ -95,7 +116,7 @@ def main():
 
     file_path = Path(args.file_path)
     if not file_path.exists():
-        print(f"File not found: {file_path}", file=sys.stderr)
+        print(json.dumps({"error": True, "message": f"File not found: {file_path}"}, ensure_ascii=False))
         sys.exit(1)
 
     unlimited_ocr(file_path, verbose=args.verbose)
